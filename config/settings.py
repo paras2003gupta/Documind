@@ -6,7 +6,6 @@ All tunable parameters are defined here in one place.
 """
 
 import os
-import streamlit as st
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -21,6 +20,7 @@ def get_api_key() -> str:
     """
     try:
         # Streamlit Cloud / Streamlit Secrets
+        import streamlit as st
         return st.secrets["GOOGLE_API_KEY"]
     except Exception:
         key = os.getenv("GOOGLE_API_KEY", "")
