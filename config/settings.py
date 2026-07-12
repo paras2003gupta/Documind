@@ -41,12 +41,11 @@ def get_api_key() -> str:
 # ──────────────────────────────────────────────
 # LLM Configuration
 # ──────────────────────────────────────────────
-# Model can be overridden via .env: LLM_MODEL=gemini-2.5-flash
-# Free tier models (try in order if quota issues):
-#   gemini-2.0-flash-lite  → best free tier (1500 req/day)
-#   gemini-2.5-flash        → smarter, 500 req/day free
-#   gemini-1.5-flash        → older, 1500 req/day free
-LLM_MODEL = os.getenv("LLM_MODEL", "gemini-2.0-flash-lite")
+# Model can be overridden via .env: LLM_MODEL=gemini-2.0-flash-lite
+# Free tier models:
+#   gemini-flash-lite-latest  → active free tier on this key/project
+#   gemini-flash-latest       → active free tier on this key/project
+LLM_MODEL = os.getenv("LLM_MODEL", "gemini-flash-lite-latest")
 LLM_TEMPERATURE = 0.1
 MAX_OUTPUT_TOKENS = 1024
 
