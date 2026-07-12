@@ -35,3 +35,7 @@ Thumbs.db
 
 # Test artifacts
 *.log
+
+# Local resume files
+resume.tex
+resume.txt
