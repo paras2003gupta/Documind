@@ -41,9 +41,14 @@ def get_api_key() -> str:
 # ──────────────────────────────────────────────
 # LLM Configuration
 # ──────────────────────────────────────────────
-LLM_MODEL = "gemini-2.0-flash"   # Current free-tier Gemini model (updated 2025)
-LLM_TEMPERATURE = 0.1             # Low = more factual, deterministic answers
-MAX_OUTPUT_TOKENS = 1024          # Maximum tokens in the generated answer
+# Model can be overridden via .env: LLM_MODEL=gemini-2.5-flash
+# Free tier models (try in order if quota issues):
+#   gemini-2.0-flash-lite  → best free tier (1500 req/day)
+#   gemini-2.5-flash        → smarter, 500 req/day free
+#   gemini-1.5-flash        → older, 1500 req/day free
+LLM_MODEL = os.getenv("LLM_MODEL", "gemini-2.0-flash-lite")
+LLM_TEMPERATURE = 0.1
+MAX_OUTPUT_TOKENS = 1024
 
 # ──────────────────────────────────────────────
 # Embedding Configuration
