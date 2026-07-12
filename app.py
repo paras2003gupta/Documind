@@ -511,74 +511,29 @@ with chat_col:
     else:
         st.markdown("### 💬 Chat with Your Documents")
 
-        # ── Render Chat History ───────────────────────────────
-        for message in st.session_state.chat_history:
-            role = message["role"]
-            content = message["content"]
-            sources = message.get("sources", [])
+        # 1. Create a container for messages to stay above the chat input box
+        messages_container = st.container()
 
-            with st.chat_message(role, avatar="🧑" if role == "user" else "🧠"):
-                st.markdown(content)
-
-                # Show sources if they exist and toggle is on
-                if role == "assistant" and sources and show_sources:
-                    with st.expander("📚 Source Citations", expanded=False):
-                        for src in sources:
-                            relevance_pct = f"{src['relevance_score']:.0%}"
-                            st.markdown(f"""
-                            <div class="source-card">
-                                📄 <b>{src['file']}</b>
-                                &nbsp;·&nbsp; Page: {src['page']}
-                                &nbsp;·&nbsp; <span class="relevance-badge">{relevance_pct}</span>
-                                <br><br>
-                                <i>"{src['preview']}"</i>
-                            </div>
-                            """, unsafe_allow_html=True)
-
-        # ── Chat Input ────────────────────────────────────────
+        # 2. Render the chat input at the bottom
         user_prompt = st.chat_input(
             placeholder="Ask anything about your documents...",
             key="chat_input",
         )
 
-        if user_prompt:
-            if st.session_state.vector_store is None:
-                st.error("⚠️ Please process your documents first using the sidebar.")
-            else:
-                # Display user message
-                with st.chat_message("user", avatar="🧑"):
-                    st.markdown(user_prompt)
+        # 3. Render historical messages inside the container
+        with messages_container:
+            for message in st.session_state.chat_history:
+                role = message["role"]
+                content = message["content"]
+                sources = message.get("sources", [])
 
-                # Add to history
-                st.session_state.chat_history.append({
-                    "role": "user",
-                    "content": user_prompt,
-                })
+                with st.chat_message(role, avatar="🧑" if role == "user" else "🧠"):
+                    st.markdown(content)
 
-                # Generate response
-                with st.chat_message("assistant", avatar="🧠"):
-                    with st.spinner("Thinking..."):
-                        # Retrieve
-                        chunks = retrieve_relevant_chunks(
-                            user_prompt,
-                            st.session_state.vector_store,
-                            k=top_k,
-                        )
-
-                        # Generate
-                        response = generate_answer(
-                            query=user_prompt,
-                            retrieved_chunks=chunks,
-                            chat_history=st.session_state.chat_history[:-1],
-                        )
-
-                    # Display answer
-                    st.markdown(response["answer"])
-
-                    # Display sources
-                    if response["sources"] and show_sources:
-                        with st.expander("📚 Source Citations", expanded=True):
-                            for src in response["sources"]:
+                    # Show sources if they exist and toggle is on
+                    if role == "assistant" and sources and show_sources:
+                        with st.expander("📚 Source Citations", expanded=False):
+                            for src in sources:
                                 relevance_pct = f"{src['relevance_score']:.0%}"
                                 st.markdown(f"""
                                 <div class="source-card">
@@ -590,12 +545,65 @@ with chat_col:
                                 </div>
                                 """, unsafe_allow_html=True)
 
+        # 4. Handle new prompt submission (rendered inside the container context)
+        if user_prompt:
+            if st.session_state.vector_store is None:
+                st.error("⚠️ Please process your documents first using the sidebar.")
+            else:
+                with messages_container:
+                    # Display user message immediately
+                    with st.chat_message("user", avatar="🧑"):
+                        st.markdown(user_prompt)
+
+                    # Add to history
+                    st.session_state.chat_history.append({
+                        "role": "user",
+                        "content": user_prompt,
+                    })
+
+                    # Generate and display assistant response
+                    with st.chat_message("assistant", avatar="🧠"):
+                        with st.spinner("Thinking..."):
+                            # Retrieve
+                            chunks = retrieve_relevant_chunks(
+                                user_prompt,
+                                st.session_state.vector_store,
+                                k=top_k,
+                            )
+
+                            # Generate
+                            response = generate_answer(
+                                query=user_prompt,
+                                retrieved_chunks=chunks,
+                                chat_history=st.session_state.chat_history[:-1],
+                            )
+
+                        # Display answer
+                        st.markdown(response["answer"])
+
+                        # Display sources
+                        if response["sources"] and show_sources:
+                            with st.expander("📚 Source Citations", expanded=True):
+                                for src in response["sources"]:
+                                    relevance_pct = f"{src['relevance_score']:.0%}"
+                                    st.markdown(f"""
+                                    <div class="source-card">
+                                        📄 <b>{src['file']}</b>
+                                        &nbsp;·&nbsp; Page: {src['page']}
+                                        &nbsp;·&nbsp; <span class="relevance-badge">{relevance_pct}</span>
+                                        <br><br>
+                                        <i>"{src['preview']}"</i>
+                                    </div>
+                                    """, unsafe_allow_html=True)
+
                 # Save assistant response to history
                 st.session_state.chat_history.append({
                     "role": "assistant",
                     "content": response["answer"],
                     "sources": response["sources"],
                 })
+                # Trigger a rerun so the state is solidified and the history loop renders cleanly
+                st.rerun()
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -614,7 +622,7 @@ with stats_col:
         st.markdown("### ℹ️ Pipeline Info")
         st.info(
             "**Embedding:** all-MiniLM-L6-v2\n\n"
-            "**LLM:** Gemini 1.5 Flash\n\n"
+            "**LLM:** Gemini (Flash Lite)\n\n"
             "**Vector DB:** ChromaDB\n\n"
             "**Framework:** LangChain"
         )
@@ -625,6 +633,6 @@ with stats_col:
             "🔗 LangChain\n\n"
             "🧮 ChromaDB\n\n"
             "🤗 Sentence-Transformers\n\n"
-            "💎 Gemini 1.5 Flash\n\n"
+            "💎 Gemini (Flash Lite)\n\n"
             "🎨 Streamlit"
         )
