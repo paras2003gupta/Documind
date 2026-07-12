@@ -47,13 +47,13 @@ def get_embedding_model() -> HuggingFaceEmbeddings:
     """
     global _embedding_model
     if _embedding_model is None:
-        print(f"📥 Loading embedding model '{EMBEDDING_MODEL}' (one-time download ~90 MB)...")
+        print(f"[INFO] Loading embedding model '{EMBEDDING_MODEL}' (one-time download ~90 MB)...")
         _embedding_model = HuggingFaceEmbeddings(
             model_name=EMBEDDING_MODEL,
             model_kwargs={"device": "cpu"},         # change to "cuda" if GPU available
             encode_kwargs={"normalize_embeddings": True},  # normalizes for cosine similarity
         )
-        print("✅ Embedding model loaded.")
+        print("[INFO] Embedding model loaded.")
     return _embedding_model
 
 
@@ -87,7 +87,7 @@ def create_vector_store(chunks: List[Document]) -> Chroma:
         collection_name=COLLECTION_NAME,
     )
 
-    print(f"💾 Vector store created — {len(chunks)} chunks stored in '{CHROMA_DB_PATH}'")
+    print(f"[INFO] Vector store created - {len(chunks)} chunks stored in '{CHROMA_DB_PATH}'")
     return vector_store
 
 
@@ -112,7 +112,7 @@ def load_vector_store() -> Chroma | None:
         count = vector_store._collection.count()
         if count == 0:
             return None
-        print(f"📂 Loaded existing vector store — {count} chunks found")
+        print(f"[INFO] Loaded existing vector store - {count} chunks found")
         return vector_store
     except Exception as e:
         print(f"⚠️  Could not load existing vector store: {e}")
@@ -130,7 +130,7 @@ def add_documents_to_store(chunks: List[Document], vector_store: Chroma) -> None
         vector_store: Existing Chroma instance to add to.
     """
     vector_store.add_documents(chunks)
-    print(f"➕ Added {len(chunks)} new chunks to the existing vector store")
+    print(f"[INFO] Added {len(chunks)} new chunks to the existing vector store")
 
 
 def get_collection_stats(vector_store: Chroma) -> dict:
@@ -164,6 +164,6 @@ def _delete_existing_collection() -> None:
         import chromadb
         client = chromadb.PersistentClient(path=CHROMA_DB_PATH)
         client.delete_collection(COLLECTION_NAME)
-        print(f"🗑️  Cleared existing collection '{COLLECTION_NAME}'")
+        print(f"[INFO] Cleared existing collection '{COLLECTION_NAME}'")
     except Exception:
         pass  # Collection did not exist — that is fine

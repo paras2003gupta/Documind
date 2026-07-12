@@ -60,7 +60,7 @@ def retrieve_relevant_chunks(
         results.append((doc, similarity))
 
     # Log retrieved chunks for debugging
-    print(f"\n🔍 Query: '{query[:60]}{'...' if len(query) > 60 else ''}'")
+    print(f"\n[QUERY] '{query[:60]}{'...' if len(query) > 60 else ''}'")
     print(f"   Retrieved {len(results)} chunk(s):")
     for i, (doc, score) in enumerate(results):
         source = doc.metadata.get("source", "unknown")

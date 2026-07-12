@@ -55,7 +55,7 @@ def chunk_documents(documents: List[Document]) -> List[Document]:
         chunk.metadata["chunk_index"] = i
 
     print(
-        f"✂️  Created {len(chunks)} chunks from {len(documents)} page(s) "
+        f"[INFO] Created {len(chunks)} chunks from {len(documents)} page(s) "
         f"[size={CHUNK_SIZE}, overlap={CHUNK_OVERLAP}]"
     )
     return chunks

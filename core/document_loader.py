@@ -59,7 +59,7 @@ def load_document(file_path: str) -> List[Document]:
     for doc in documents:
         doc.metadata["source"] = path.name  # just filename, not full path
 
-    print(f"✅ Loaded {len(documents)} page(s) from '{path.name}'")
+    print(f"[INFO] Loaded {len(documents)} page(s) from '{path.name}'")
     return documents
 
 
@@ -83,5 +83,5 @@ def load_multiple_documents(file_paths: List[str]) -> List[Document]:
         except Exception as e:
             print(f"❌ Error loading '{file_path}': {e}")
 
-    print(f"📚 Total pages loaded: {len(all_documents)} from {len(file_paths)} file(s)")
+    print(f"[INFO] Total pages loaded: {len(all_documents)} from {len(file_paths)} file(s)")
     return all_documents
