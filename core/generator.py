@@ -3,16 +3,18 @@ core/generator.py
 ──────────────────
 Generates grounded answers using the Gemini LLM.
 
-The generation process:
-  1. Format the retrieved chunks into a readable context block.
-  2. Build a full prompt: system instructions + context + history + question.
-  3. Call the Gemini API and return the answer + source citations.
+Confidence Scoring:
+  Computed mathematically from the hybrid retrieval scores (no LLM involved).
+  Each retrieved chunk has a hybrid_score = 0.60 * semantic + 0.40 * BM25,
+  where semantic = 1 - (L2_distance² / 2)  [correct cosine similarity formula
+  for ChromaDB L2 distances on normalised unit vectors].
 
-Key design decisions:
-  - Temperature = 0.1  → low randomness, more factual answers
-  - System prompt explicitly instructs the model to stay within context
-  - Last 6 messages (3 turns) of history included for conversational flow
-  - Sources extracted from metadata for citation display in the UI
+  Overall confidence = weighted average:
+    top chunk  → 40% weight  (strongest signal)
+    rest avg   → 60% weight  (breadth of coverage)
+
+  The confidence value is stored internally and passed through the pipeline
+  but is NOT rendered in the UI — it is available for logging/debugging.
 """
 
 from pathlib import Path
@@ -30,7 +32,7 @@ from config.settings import (
 
 
 # ──────────────────────────────────────────────
-# System Prompt — the instructions given to Gemini
+# System Prompt
 # ──────────────────────────────────────────────
 
 SYSTEM_PROMPT = """You are DocuMind, an intelligent and helpful document assistant.
@@ -60,7 +62,7 @@ def _format_context(retrieved_chunks: List[Tuple[Document, float]]) -> str:
     so the LLM knows where information comes from.
 
     Args:
-        retrieved_chunks: List of (Document, similarity_score) tuples.
+        retrieved_chunks: List of (Document, hybrid_score) tuples.
 
     Returns:
         A formatted string to be inserted into the prompt.
@@ -71,9 +73,8 @@ def _format_context(retrieved_chunks: List[Tuple[Document, float]]) -> str:
     context_parts = []
     for i, (doc, score) in enumerate(retrieved_chunks):
         source = doc.metadata.get("source", "Unknown file")
-        page = doc.metadata.get("page", "N/A")
-        text = doc.page_content.strip()
-
+        page   = doc.metadata.get("page", "N/A")
+        text   = doc.page_content.strip()
         context_parts.append(
             f"[Source {i+1}: {source} | Page: {page} | Relevance: {score:.0%}]\n{text}"
         )
@@ -98,9 +99,8 @@ def _format_history(chat_history: List[Dict[str, str]], max_turns: int = 3) -> s
     if not chat_history:
         return ""
 
-    # Keep last max_turns * 2 messages (user + assistant each count as 1)
     recent = chat_history[-(max_turns * 2):]
-    lines = []
+    lines  = []
     for msg in recent:
         role = "User" if msg["role"] == "user" else "DocuMind"
         lines.append(f"{role}: {msg['content']}")
@@ -113,31 +113,74 @@ def _extract_sources(retrieved_chunks: List[Tuple[Document, float]]) -> List[Dic
     Extract structured source information for UI display.
 
     Args:
-        retrieved_chunks: List of (Document, similarity_score) tuples.
+        retrieved_chunks: List of (Document, hybrid_score) tuples.
 
     Returns:
         List of dicts with keys: file, page, relevance_score, preview.
     """
     sources = []
-    seen = set()  # Deduplicate sources (same file+page)
+    seen    = set()   # deduplicate same file+page
 
     for doc, score in retrieved_chunks:
         source_file = doc.metadata.get("source", "Unknown")
-        page = doc.metadata.get("page", "N/A")
-        key = f"{source_file}::{page}"
+        page        = doc.metadata.get("page", "N/A")
+        key         = f"{source_file}::{page}"
 
         if key not in seen:
             seen.add(key)
             sources.append({
-                "file": source_file,
-                "page": page,
+                "file":            source_file,
+                "page":            page,
                 "relevance_score": round(score, 3),
-                "preview": doc.page_content.strip()[:200] + "..."
-                           if len(doc.page_content) > 200
-                           else doc.page_content.strip(),
+                "preview":         (
+                    doc.page_content.strip()[:200] + "..."
+                    if len(doc.page_content) > 200
+                    else doc.page_content.strip()
+                ),
             })
 
     return sources
+
+
+def _compute_confidence(retrieved_chunks: List[Tuple[Document, float]]) -> float:
+    """
+    Compute a retrieval-quality confidence score using pure mathematics.
+    No LLM involved — based entirely on hybrid scores from the retriever.
+
+    Formula:
+      hybrid_score = 0.60 * cosine_similarity + 0.40 * bm25_score
+      cosine_similarity = 1 - (L2_distance² / 2)   ← correct for ChromaDB
+                                                        L2 on unit vectors
+
+      confidence = 0.40 * top_score + 0.60 * mean(rest_scores)
+
+    The top chunk gets higher weight (40%) because it is the primary source
+    of the answer. The remaining chunks (60% weight as a group average)
+    measure how broadly the context supports the query.
+
+    Score range: 0.0 – 1.0
+    This value is stored internally for logging/debugging but not shown in UI.
+
+    Args:
+        retrieved_chunks: List of (Document, hybrid_score) tuples,
+                          sorted highest score first.
+
+    Returns:
+        Float confidence in [0.0, 1.0].
+    """
+    if not retrieved_chunks:
+        return 0.0
+
+    scores = [score for _, score in retrieved_chunks]
+
+    if len(scores) == 1:
+        return round(min(scores[0], 1.0), 3)
+
+    top_score = scores[0]
+    rest_avg  = sum(scores[1:]) / len(scores[1:])
+
+    confidence = 0.40 * top_score + 0.60 * rest_avg
+    return round(min(confidence, 1.0), 3)
 
 
 # ──────────────────────────────────────────────
@@ -154,18 +197,19 @@ def generate_answer(
 
     Args:
         query:            The user's current question.
-        retrieved_chunks: Top-K relevant document chunks from ChromaDB.
-        chat_history:     Previous conversation messages for context.
+        retrieved_chunks: Top-K relevant chunks from the hybrid retriever.
+        chat_history:     Previous conversation messages for multi-turn context.
 
     Returns:
         Dict with:
-          "answer"  → str: The generated answer text.
-          "sources" → list: Source citation metadata for UI display.
+          "answer"     → str:   The generated answer text.
+          "sources"    → list:  Source citation metadata for UI display.
+          "confidence" → float: Math-based retrieval quality score (0.0–1.0).
+                                Stored internally; not rendered in the UI.
     """
     if chat_history is None:
         chat_history = []
 
-    # Configure Gemini API
     genai.configure(api_key=get_api_key())
 
     model = genai.GenerativeModel(
@@ -176,9 +220,8 @@ def generate_answer(
         ),
     )
 
-    # Build all parts of the prompt
-    context_block = _format_context(retrieved_chunks)
-    history_block = _format_history(chat_history)
+    context_block  = _format_context(retrieved_chunks)
+    history_block  = _format_history(chat_history)
 
     history_section = (
         f"\n=== CONVERSATION HISTORY ===\n{history_block}\n"
@@ -193,9 +236,8 @@ def generate_answer(
         f"\n=== YOUR ANSWER ===\n"
     )
 
-    # Call Gemini API
     try:
-        response = model.generate_content(full_prompt)
+        response    = model.generate_content(full_prompt)
         answer_text = response.text.strip()
     except Exception as e:
         answer_text = (
@@ -203,9 +245,14 @@ def generate_answer(
             "Please check your API key and internet connection."
         )
 
-    sources = _extract_sources(retrieved_chunks)
+    sources    = _extract_sources(retrieved_chunks)
+    confidence = _compute_confidence(retrieved_chunks)
+
+    # Log confidence for debugging (not shown in UI)
+    print(f"[CONFIDENCE] query='{query[:50]}' score={confidence:.3f}")
 
     return {
-        "answer": answer_text,
-        "sources": sources,
+        "answer":     answer_text,
+        "sources":    sources,
+        "confidence": confidence,   # stored, not rendered
     }

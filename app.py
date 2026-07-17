@@ -9,9 +9,8 @@ Run with:
 """
 
 import os
-import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 import streamlit as st
 
@@ -25,7 +24,7 @@ from core.vector_store import (
 )
 from core.retriever import retrieve_relevant_chunks
 from core.generator import generate_answer
-from utils.helpers import ensure_directories, format_file_size, is_valid_extension
+from utils.helpers import ensure_directories, is_valid_extension
 from config.settings import UPLOAD_DIR, ALLOWED_EXTENSIONS
 
 
@@ -111,32 +110,38 @@ st.markdown("""
         margin-bottom: 1rem !important;
     }
 
-    /* ── Source citation card ── */
-    .source-card {
-        background: rgba(102, 126, 234, 0.10);
+    /* ── Confidence badge ── */
+    /* Computed mathematically from retrieval scores; stored internally,
+       not rendered in the UI. CSS kept minimal as placeholder. */
+
+    /* ── Source reference block ── */
+    .ref-block {
+        margin-top: 0.75rem;
+        padding: 0.65rem 1rem;
+        background: rgba(102, 126, 234, 0.08);
         border-left: 3px solid #667eea;
-        border-radius: 8px;
-        padding: 0.75rem 1rem;
-        margin: 0.5rem 0;
+        border-radius: 0 8px 8px 0;
         font-size: 0.82rem;
-        color: rgba(255, 255, 255, 0.75);
-        line-height: 1.5;
+        color: rgba(255, 255, 255, 0.65);
+        line-height: 1.7;
     }
-
-    .source-card b {
+    .ref-block .ref-title {
         color: #a78bfa;
-    }
-
-    .source-card .relevance-badge {
-        display: inline-block;
-        background: rgba(52, 211, 153, 0.15);
-        color: #34d399;
-        border: 1px solid rgba(52, 211, 153, 0.3);
-        border-radius: 99px;
-        padding: 0.1rem 0.5rem;
-        font-size: 0.75rem;
         font-weight: 600;
+        font-size: 0.80rem;
+        margin-bottom: 0.35rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
     }
+    .ref-item {
+        display: flex;
+        align-items: baseline;
+        gap: 0.4rem;
+        padding: 0.1rem 0;
+    }
+    .ref-item .dot { color: #667eea; font-weight: 700; }
+    .ref-item .fname { color: rgba(255,255,255,0.85); font-weight: 500; }
+    .ref-item .pnum { color: rgba(255,255,255,0.45); font-size: 0.78rem; }
 
     /* ── Metrics ── */
     [data-testid="stMetric"] {
@@ -200,14 +205,10 @@ st.markdown("""
     }
 
     /* ── Divider ── */
-    hr {
-        border-color: rgba(255, 255, 255, 0.08) !important;
-    }
+    hr { border-color: rgba(255, 255, 255, 0.08) !important; }
 
-    /* ── Info / success / error / warning boxes ── */
-    [data-testid="stAlert"] {
-        border-radius: 10px !important;
-    }
+    /* ── Alerts ── */
+    [data-testid="stAlert"] { border-radius: 10px !important; }
 
     /* ── Scrollbar ── */
     ::-webkit-scrollbar { width: 6px; }
@@ -241,7 +242,6 @@ st.markdown("""
         text-align: center;
         color: rgba(255, 255, 255, 0.5);
     }
-
     .welcome-card .icon { font-size: 3rem; margin-bottom: 1rem; }
     .welcome-card h3 { color: rgba(255, 255, 255, 0.7) !important; }
     .welcome-card p { font-size: 0.9rem; line-height: 1.7; }
@@ -273,17 +273,57 @@ st.markdown("""
 
 
 # ══════════════════════════════════════════════════════════════════
+#  HELPERS
+# ══════════════════════════════════════════════════════════════════
+
+
+
+def _sources_html(sources: list) -> str:
+    """Return a compact source reference block as an HTML string."""
+    if not sources:
+        return ""
+
+    # Deduplicate: group pages by filename
+    file_pages: dict = {}
+    for s in sources:
+        fname = Path(s["file"]).name   # strip full path, show just filename
+        page = s["page"]
+        if fname not in file_pages:
+            file_pages[fname] = []
+        if page not in file_pages[fname]:
+            file_pages[fname].append(page)
+
+    rows = ""
+    for fname, pages in file_pages.items():
+        page_str = ", ".join(str(p) for p in pages)
+        rows += (
+            f'<div class="ref-item">'
+            f'<span class="dot">›</span>'
+            f'<span class="fname">{fname}</span>'
+            f'<span class="pnum">· page {page_str}</span>'
+            f'</div>'
+        )
+
+    return (
+        f'<div class="ref-block">'
+        f'<div class="ref-title">📄 Sources</div>'
+        f'{rows}'
+        f'</div>'
+    )
+
+
+# ══════════════════════════════════════════════════════════════════
 #  SESSION STATE INITIALISATION
 # ══════════════════════════════════════════════════════════════════
 
 def _init_session():
     """Initialise all session-state keys on first load."""
     defaults = {
-        "chat_history": [],          # List of {"role": str, "content": str, "sources": list}
-        "vector_store": None,        # ChromaDB Chroma instance
-        "documents_loaded": [],      # List of file names successfully processed
-        "total_chunks": 0,           # Total chunks indexed
-        "processing_error": None,    # Last processing error message
+        "chat_history":    [],    # List of {role, content, sources, confidence}
+        "vector_store":    None,  # ChromaDB Chroma instance
+        "documents_loaded": [],   # File names successfully processed
+        "total_chunks":    0,     # Total chunks indexed
+        "processing_error": None, # Last processing error message
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -295,7 +335,7 @@ ensure_directories()
 
 
 # ══════════════════════════════════════════════════════════════════
-#  CACHED RESOURCES  (prevent re-loading on every Streamlit rerun)
+#  CACHED RESOURCES
 # ══════════════════════════════════════════════════════════════════
 
 @st.cache_resource(show_spinner="⏳ Loading embedding model (one-time, ~30s)...")
@@ -305,7 +345,6 @@ def _load_embedding_model():
     return get_embedding_model()
 
 
-# Pre-warm the embedding model at startup (non-blocking display)
 _load_embedding_model()
 
 
@@ -351,12 +390,11 @@ with st.sidebar:
         os.makedirs(UPLOAD_DIR, exist_ok=True)
 
         all_new_chunks = []
-        progress_bar = st.progress(0, text="Starting...")
-        status_text = st.empty()
+        progress_bar  = st.progress(0, text="Starting...")
+        status_text   = st.empty()
 
         try:
             for i, uploaded_file in enumerate(uploaded_files):
-                # Save file to disk
                 save_path = os.path.join(UPLOAD_DIR, uploaded_file.name)
                 with open(save_path, "wb") as f:
                     f.write(uploaded_file.read())
@@ -364,19 +402,16 @@ with st.sidebar:
                 status_text.markdown(f"⏳ Processing **{uploaded_file.name}**...")
                 progress_bar.progress(
                     int((i / len(uploaded_files)) * 70),
-                    text=f"Loading {i+1}/{len(uploaded_files)}..."
+                    text=f"Loading {i+1}/{len(uploaded_files)}...",
                 )
 
-                # Load and chunk
-                docs = load_document(save_path)
+                docs   = load_document(save_path)
                 chunks = chunk_documents(docs)
                 all_new_chunks.extend(chunks)
 
-                # Track loaded file names
                 if uploaded_file.name not in st.session_state.documents_loaded:
                     st.session_state.documents_loaded.append(uploaded_file.name)
 
-            # Embed and store
             status_text.markdown("🧮 Embedding chunks into vector database...")
             progress_bar.progress(75, text="Embedding...")
 
@@ -385,7 +420,6 @@ with st.sidebar:
             else:
                 add_documents_to_store(all_new_chunks, st.session_state.vector_store)
 
-            # Update stats
             if st.session_state.vector_store:
                 stats = get_collection_stats(st.session_state.vector_store)
                 st.session_state.total_chunks = stats["total_chunks"]
@@ -419,16 +453,8 @@ with st.sidebar:
 
     top_k = st.slider(
         "Chunks to Retrieve (Top-K)",
-        min_value=1,
-        max_value=10,
-        value=5,
+        min_value=1, max_value=10, value=5,
         help="Higher = more context given to AI, but may add noise.",
-    )
-
-    show_sources = st.toggle(
-        "Show Source Citations",
-        value=True,
-        help="Display which document pages were used to generate the answer.",
     )
 
     # ── Clear Actions ─────────────────────────────────────────
@@ -442,35 +468,26 @@ with st.sidebar:
 
     with col_b:
         if st.button("♻️ Reset All", use_container_width=True):
-            st.session_state.chat_history = []
-            st.session_state.vector_store = None
+            st.session_state.chat_history     = []
+            st.session_state.vector_store     = None
             st.session_state.documents_loaded = []
-            st.session_state.total_chunks = 0
-            # Also delete ChromaDB data from disk
+            st.session_state.total_chunks     = 0
             import shutil
             if os.path.exists("./chroma_db"):
                 shutil.rmtree("./chroma_db")
             st.success("Reset complete.")
             st.rerun()
 
-    # ── Stats Panel ───────────────────────────────────────────
+    # ── Stats ─────────────────────────────────────────────────
     st.markdown("---")
     st.markdown("#### 📊 Stats")
-
     col1, col2 = st.columns(2)
     with col1:
-        st.metric(
-            "Documents",
-            len(st.session_state.documents_loaded),
-        )
+        st.metric("Documents", len(st.session_state.documents_loaded))
     with col2:
-        st.metric(
-            "Chunks",
-            st.session_state.total_chunks,
-        )
-
+        st.metric("Chunks", st.session_state.total_chunks)
     st.metric(
-        "Conversations",
+        "Questions Asked",
         len([m for m in st.session_state.chat_history if m["role"] == "user"]),
     )
 
@@ -482,157 +499,107 @@ with st.sidebar:
         <div class="step"><span class="step-num">2</span> Click "Process & Index Documents"</div>
         <div class="step"><span class="step-num">3</span> Wait for indexing to complete (~30s)</div>
         <div class="step"><span class="step-num">4</span> Ask questions in the chat box</div>
-        <div class="step"><span class="step-num">5</span> View source citations below each answer</div>
+        <div class="step"><span class="step-num">5</span> View source references below each answer</div>
         """, unsafe_allow_html=True)
+
+    # ── Pipeline Info ─────────────────────────────────────────
+    st.markdown("---")
+    with st.expander("ℹ️ Pipeline Info", expanded=False):
+        st.info(
+            "**Retrieval:** Hybrid BM25 + Semantic\n\n"
+            "**Embedding:** all-MiniLM-L6-v2\n\n"
+            "**LLM:** Gemini Flash Lite\n\n"
+            "**Vector DB:** ChromaDB\n\n"
+            "**Framework:** LangChain"
+        )
 
 
 # ══════════════════════════════════════════════════════════════════
 #  MAIN CHAT AREA
 # ══════════════════════════════════════════════════════════════════
 
-chat_col, stats_col = st.columns([3, 1])
+if not st.session_state.documents_loaded:
+    st.markdown("""
+    <div class="welcome-card">
+        <div class="icon">📂</div>
+        <h3>No Documents Indexed Yet</h3>
+        <p>
+            Upload your PDF, DOCX, or TXT files using the sidebar panel.<br>
+            Once processed, you can ask questions about them in plain English.<br><br>
+            <strong>Supported formats:</strong> PDF · DOCX · TXT
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
 
-with chat_col:
+else:
+    st.markdown("### 💬 Chat with Your Documents")
 
-    # ── No documents yet — Welcome screen ────────────────────
-    if not st.session_state.documents_loaded:
-        st.markdown("""
-        <div class="welcome-card">
-            <div class="icon">📂</div>
-            <h3>No Documents Indexed Yet</h3>
-            <p>
-                Upload your PDF, DOCX, or TXT files using the sidebar panel.<br>
-                Once processed, you can ask questions about them in plain English.<br><br>
-                <strong>Supported formats:</strong> PDF · DOCX · TXT
-            </p>
-        </div>
-        """, unsafe_allow_html=True)
+    messages_container = st.container()
 
-    else:
-        st.markdown("### 💬 Chat with Your Documents")
+    user_prompt = st.chat_input(
+        placeholder="Ask anything about your documents...",
+        key="chat_input",
+    )
 
-        # 1. Create a container for messages to stay above the chat input box
-        messages_container = st.container()
+    # ── Render chat history ───────────────────────────────────
+    with messages_container:
+        for message in st.session_state.chat_history:
+            role       = message["role"]
+            content    = message["content"]
+            sources    = message.get("sources", [])
+            confidence = message.get("confidence", None)
 
-        # 2. Render the chat input at the bottom
-        user_prompt = st.chat_input(
-            placeholder="Ask anything about your documents...",
-            key="chat_input",
-        )
+            with st.chat_message(role, avatar="🧑" if role == "user" else "🧠"):
+                st.markdown(content)
 
-        # 3. Render historical messages inside the container
-        with messages_container:
-            for message in st.session_state.chat_history:
-                role = message["role"]
-                content = message["content"]
-                sources = message.get("sources", [])
+                if role == "assistant" and sources:
+                    st.markdown(_sources_html(sources), unsafe_allow_html=True)
 
-                with st.chat_message(role, avatar="🧑" if role == "user" else "🧠"):
-                    st.markdown(content)
+    # ── Handle new question ───────────────────────────────────
+    if user_prompt:
+        if st.session_state.vector_store is None:
+            st.error("⚠️ Please process your documents first using the sidebar.")
+        else:
+            with messages_container:
+                # Show user message immediately
+                with st.chat_message("user", avatar="🧑"):
+                    st.markdown(user_prompt)
 
-                    # Show sources if they exist and toggle is on
-                    if role == "assistant" and sources and show_sources:
-                        with st.expander("📚 Source Citations", expanded=False):
-                            for src in sources:
-                                relevance_pct = f"{src['relevance_score']:.0%}"
-                                st.markdown(f"""
-                                <div class="source-card">
-                                    📄 <b>{src['file']}</b>
-                                    &nbsp;·&nbsp; Page: {src['page']}
-                                    &nbsp;·&nbsp; <span class="relevance-badge">{relevance_pct}</span>
-                                    <br><br>
-                                    <i>"{src['preview']}"</i>
-                                </div>
-                                """, unsafe_allow_html=True)
-
-        # 4. Handle new prompt submission (rendered inside the container context)
-        if user_prompt:
-            if st.session_state.vector_store is None:
-                st.error("⚠️ Please process your documents first using the sidebar.")
-            else:
-                with messages_container:
-                    # Display user message immediately
-                    with st.chat_message("user", avatar="🧑"):
-                        st.markdown(user_prompt)
-
-                    # Add to history
-                    st.session_state.chat_history.append({
-                        "role": "user",
-                        "content": user_prompt,
-                    })
-
-                    # Generate and display assistant response
-                    with st.chat_message("assistant", avatar="🧠"):
-                        with st.spinner("Thinking..."):
-                            # Retrieve
-                            chunks = retrieve_relevant_chunks(
-                                user_prompt,
-                                st.session_state.vector_store,
-                                k=top_k,
-                            )
-
-                            # Generate
-                            response = generate_answer(
-                                query=user_prompt,
-                                retrieved_chunks=chunks,
-                                chat_history=st.session_state.chat_history[:-1],
-                            )
-
-                        # Display answer
-                        st.markdown(response["answer"])
-
-                        # Display sources
-                        if response["sources"] and show_sources:
-                            with st.expander("📚 Source Citations", expanded=True):
-                                for src in response["sources"]:
-                                    relevance_pct = f"{src['relevance_score']:.0%}"
-                                    st.markdown(f"""
-                                    <div class="source-card">
-                                        📄 <b>{src['file']}</b>
-                                        &nbsp;·&nbsp; Page: {src['page']}
-                                        &nbsp;·&nbsp; <span class="relevance-badge">{relevance_pct}</span>
-                                        <br><br>
-                                        <i>"{src['preview']}"</i>
-                                    </div>
-                                    """, unsafe_allow_html=True)
-
-                # Save assistant response to history
                 st.session_state.chat_history.append({
-                    "role": "assistant",
-                    "content": response["answer"],
-                    "sources": response["sources"],
+                    "role": "user",
+                    "content": user_prompt,
                 })
-                # Trigger a rerun so the state is solidified and the history loop renders cleanly
-                st.rerun()
 
+                # Generate answer
+                with st.chat_message("assistant", avatar="🧠"):
+                    with st.spinner("Thinking..."):
+                        chunks = retrieve_relevant_chunks(
+                            user_prompt,
+                            st.session_state.vector_store,
+                            k=top_k,
+                        )
+                        response = generate_answer(
+                            query=user_prompt,
+                            retrieved_chunks=chunks,
+                            chat_history=st.session_state.chat_history[:-1],
+                        )
 
-# ══════════════════════════════════════════════════════════════════
-#  SIDEBAR STATS COLUMN  (right side)
-# ══════════════════════════════════════════════════════════════════
+                    confidence = response["confidence"]
+                    sources    = response["sources"]
+                    answer     = response["answer"]
 
-with stats_col:
-    if st.session_state.documents_loaded:
-        st.markdown("### 📈 Session")
-        st.metric("Questions Asked",
-                  len([m for m in st.session_state.chat_history if m["role"] == "user"]))
-        st.metric("Documents", len(st.session_state.documents_loaded))
-        st.metric("Chunks Indexed", st.session_state.total_chunks)
+                    # Answer
+                    st.markdown(answer)
 
-        st.markdown("---")
-        st.markdown("### ℹ️ Pipeline Info")
-        st.info(
-            "**Embedding:** all-MiniLM-L6-v2\n\n"
-            "**LLM:** Gemini (Flash Lite)\n\n"
-            "**Vector DB:** ChromaDB\n\n"
-            "**Framework:** LangChain"
-        )
+                    # Source references (compact, no preview text)
+                    if sources:
+                        st.markdown(_sources_html(sources), unsafe_allow_html=True)
 
-    else:
-        st.markdown("### 🔧 Tech Stack")
-        st.info(
-            "🔗 LangChain\n\n"
-            "🧮 ChromaDB\n\n"
-            "🤗 Sentence-Transformers\n\n"
-            "💎 Gemini (Flash Lite)\n\n"
-            "🎨 Streamlit"
-        )
+            # Save to history
+            st.session_state.chat_history.append({
+                "role":       "assistant",
+                "content":    answer,
+                "sources":    sources,
+                "confidence": confidence,
+            })
+            st.rerun()

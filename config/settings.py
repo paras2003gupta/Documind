@@ -65,6 +65,11 @@ CHUNK_OVERLAP = 50      # Overlap between chunks (prevents boundary data loss)
 # ──────────────────────────────────────────────
 TOP_K_RESULTS = 5       # Number of chunks retrieved per query
 
+# Hybrid search weights (must sum to 1.0)
+# Increase BM25_WEIGHT if exact keyword matching matters more for your docs.
+SEMANTIC_WEIGHT = 0.60  # Weight for semantic (embedding) similarity
+BM25_WEIGHT     = 0.40  # Weight for BM25 keyword matching
+
 # ──────────────────────────────────────────────
 # Vector DB Configuration
 # ──────────────────────────────────────────────

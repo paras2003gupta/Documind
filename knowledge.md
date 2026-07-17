@@ -1,6 +1,6 @@
 # 🧠 DocuMind – Complete Knowledge Base
 ### Everything You Need to Understand Before Building a RAG System
-> Written for someone with **zero prior knowledge**. Read top to bottom. No skipping.
+>
 
 ---
 
