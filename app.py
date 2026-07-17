@@ -507,7 +507,7 @@ with st.sidebar:
     with st.expander("ℹ️ Pipeline Info", expanded=False):
         st.info(
             "**Retrieval:** Hybrid BM25 + Semantic\n\n"
-            "**Embedding:** all-MiniLM-L6-v2\n\n"
+            "**Embedding:** BAAI/bge-small-en-v1.5\n\n"
             "**LLM:** Gemini Flash Lite\n\n"
             "**Vector DB:** ChromaDB\n\n"
             "**Framework:** LangChain"

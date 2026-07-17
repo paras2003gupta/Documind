@@ -52,7 +52,11 @@ MAX_OUTPUT_TOKENS = 1024
 # ──────────────────────────────────────────────
 # Embedding Configuration
 # ──────────────────────────────────────────────
-EMBEDDING_MODEL = "all-MiniLM-L6-v2"   # Free, runs locally (~90 MB download)
+# Upgraded from all-MiniLM-L6-v2 → BAAI/bge-small-en-v1.5
+# BGE (Beijing Academy of AI General Embedding) is specifically fine-tuned
+# for retrieval tasks and outperforms MiniLM on MTEB benchmarks (62.7 vs 56.3)
+# while keeping the same 384-dim vector space and running fully locally.
+EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 
 # ──────────────────────────────────────────────
 # Chunking Configuration
