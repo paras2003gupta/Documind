@@ -1,6 +1,6 @@
 # 🧠 DocuMind – Complete Knowledge Base
-### Everything You Need to Understand Before Building a RAG System
->
+### Everything You Need to Understand Before Building a RAG + GraphRAG System
+> This covers: RAG, Embeddings, Vector DB (ChromaDB), Hybrid Search (BM25 + Semantic), GraphRAG (NetworkX Knowledge Graph), and Gemini LLM.
 
 ---
 
@@ -43,37 +43,53 @@ This is powered by a concept called **RAG** (Retrieval-Augmented Generation).
 ### 🗺️ The 30-Second Map of What Happens
 
 ```
-YOU UPLOAD A PDF
+YOU UPLOAD A DOCUMENT (PDF / DOCX / TXT)
       │
       ▼
-System reads every page and breaks it into small pieces
+[INDEXING PIPELINE — runs once]
+      │
+System reads every page and breaks it into small pieces (chunks)
       │
       ▼
-Each piece gets converted into a list of numbers (a "vector")
+Each chunk gets converted into a list of 384 numbers (a "vector")
+using BAAI/bge-small-en-v1.5 — runs fully on your computer
       │
       ▼
-All numbers stored in a special database
+All vectors stored in ChromaDB (saved to disk — survives restarts)
       │
       ▼
+A Knowledge Graph (NetworkX) is built:
+  - Chunks linked to entities they mention (ChromaDB, BM25, etc.)
+  - Chunks linked to adjacent chunks (document reading order)
+      │
+      ▼
+[QUERY PIPELINE — runs every question]
+      │
 YOU ASK A QUESTION
       │
       ▼
-Your question also becomes a list of numbers
+Hybrid Search:
+  → Semantic: question vector vs stored vectors (meaning-based)
+  → BM25: exact keyword matching (like Google search)
+  → Combine both: hybrid_score = 0.60×semantic + 0.40×BM25
       │
       ▼
-System finds the pieces that have similar numbers (= similar meaning)
+GraphRAG: traverse the Knowledge Graph from those results
+  → Find other chunks that share the same entities
+  → Find adjacent sequential chunks
+  → Richer context without extra query cost
       │
       ▼
-Those pieces + your question are sent to an AI (Gemini)
+All found chunks + your question sent to Gemini (AI)
       │
       ▼
-AI reads the pieces and writes you an answer
+Gemini reads ONLY those chunks and writes a grounded answer
       │
       ▼
 YOU GET AN ANSWER + WHICH PAGE IT CAME FROM
 ```
 
-Every step in this map is a concept we will explain below.
+Every step in this map is a concept we explain below.
 
 ---
 

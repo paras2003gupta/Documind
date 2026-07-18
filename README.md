@@ -1,12 +1,13 @@
 # 🧠 DocuMind – AI-Powered Document Q&A System
 
-> **A production-ready RAG (Retrieval-Augmented Generation) system that lets you upload any PDF, DOCX, or TXT document and ask questions about it in plain English. Answers are grounded in your documents with page-level source citations.**
+> **A production-grade RAG + GraphRAG system that lets you upload any PDF, DOCX, or TXT document and ask questions about it in plain English. Answers are grounded in your documents with page-level source citations, powered by Hybrid Search (BM25 + Semantic) and a NetworkX Knowledge Graph.**
 
 [![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)](https://python.org)
 [![LangChain](https://img.shields.io/badge/LangChain-0.3-green)](https://langchain.com)
-[![Gemini](https://img.shields.io/badge/Gemini-1.5_Flash-orange?logo=google)](https://aistudio.google.com)
+[![Gemini](https://img.shields.io/badge/Gemini-Flash_Lite-orange?logo=google)](https://aistudio.google.com)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.38-red?logo=streamlit)](https://streamlit.io)
 [![ChromaDB](https://img.shields.io/badge/ChromaDB-0.5-purple)](https://trychroma.com)
+[![NetworkX](https://img.shields.io/badge/NetworkX-GraphRAG-blue)](https://networkx.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
 
 ---
@@ -15,30 +16,80 @@
 
 | Feature | Details |
 |---------|---------|
-| 📄 **Multi-format Upload** | PDF, DOCX, TXT — all supported |
-| 🔍 **Semantic Search** | Meaning-based retrieval, not just keyword matching |
+| 📄 **Multi-format Upload** | PDF, DOCX, TXT — all supported. Tables in DOCX preserved with pipe-separator |
+| 🔍 **Hybrid Search** | BM25 keyword search (40%) + Semantic vector search (60%) fused for best results |
+| 🕸️ **GraphRAG** | NetworkX Knowledge Graph links chunks by shared entities + sequential order for richer context |
 | 🤖 **Grounded Answers** | LLM answers ONLY from your documents — no hallucination |
 | 📚 **Source Citations** | Every answer shows which page/file it came from |
-| 💬 **Conversation Memory** | Multi-turn chat — ask follow-up questions naturally |
-| ⚡ **Free to Run** | Gemini free tier (1M tokens/day) + local embedding model |
+| 💬 **Conversation Memory** | Multi-turn chat — ask follow-up questions naturally (last 3 turns) |
+| ⚡ **Free to Run** | Gemini free tier (1M tokens/day) + local embedding model (no paid APIs) |
 | 🎨 **Premium UI** | Dark glassmorphism design with smooth animations |
-| 🔒 **Private** | Documents processed locally, only your question goes to Gemini |
+| 🔒 **Private** | Documents processed locally; only your question + context go to Gemini |
 
 ---
 
 ## 🏗️ Architecture
 
+### Indexing Pipeline (runs once per document)
 ```
-INDEXING PIPELINE (once per document)
-──────────────────────────────────────
-PDF/DOCX/TXT → Text Extract → Chunking (500 chars, 50 overlap)
-  → Embedding (all-MiniLM-L6-v2, LOCAL) → ChromaDB (disk storage)
+PDF / DOCX / TXT
+      │
+      ▼
+document_loader.py  ← PyPDF (PDF) | native python-docx with table support (DOCX) | UTF-8/latin-1 fallback (TXT)
+      │
+      ▼
+text_chunker.py     ← RecursiveCharacterTextSplitter (chunk=500 chars, overlap=50)
+      │
+      ▼
+vector_store.py     ← BAAI/bge-small-en-v1.5 embedding (384-dim, local) → ChromaDB (disk)
+      │
+      ▼
+graph_store.py      ← NetworkX Knowledge Graph
+                       Nodes: chunk nodes + entity nodes (proper nouns, acronyms)
+                       Edges: chunk↔entity (conceptual) + chunk→chunk (sequential)
+```
 
-QUERY PIPELINE (every question)
-────────────────────────────────
-Question → Embed → Similarity Search (Top-5)
-  → Build Prompt → Gemini 1.5 Flash API → Answer + Citations
+### Query Pipeline (every question)
 ```
+User Question
+      │
+      ▼
+retriever.py        ← STEP A: Semantic Search (ChromaDB, L2→cosine: 1 - L2²/2)
+                    ← STEP B: BM25 Keyword Search (rank_bm25, normalized)
+                    ← STEP C: Fusion: hybrid = 0.60×semantic + 0.40×BM25
+      │
+      ▼
+graph_store.py      ← GraphRAG Traversal: seeds → entity neighbors → related chunks
+      │              (neighbor score = 0.8 × avg seed score)
+      ▼
+generator.py        ← Gemini Flash Lite | temp=0.1 | last 3 turns history
+                    ← Confidence = 0.40×top_score + 0.60×mean(rest)
+      │
+      ▼
+Answer + Source Citations (file, page, relevance %)
+```
+
+---
+
+## 🕸️ What is GraphRAG?
+
+Standard RAG treats every chunk as an isolated island. **GraphRAG** adds a Knowledge Graph layer on top of the Vector DB.
+
+```
+"ChromaDB" (entity node)
+    │              │
+ chunk_0        chunk_5      ← Both mention ChromaDB → linked in graph
+    │
+[sequential]
+    │
+ chunk_1
+```
+
+After vector search returns seed chunks, we traverse the graph to find:
+- **Entity-linked chunks** — other chunks that mention the same concept
+- **Sequential chunks** — the next/previous chunk in the original document
+
+This is the same architecture published by **Microsoft Research (2024)** in their GraphRAG paper, implemented here with NetworkX for portfolio scale.
 
 ---
 
@@ -46,29 +97,28 @@ Question → Embed → Similarity Search (Top-5)
 
 ```
 documind/
-├── app.py                      # 🚀 Main Streamlit application
-├── test_pipeline.py            # ✅ End-to-end pipeline test (no UI)
+├── app.py                      # 🚀 Main Streamlit application (orchestrator)
+├── ARCHITECTURE.md             # 📐 Full system architecture deep-dive
+├── knowledge.md                # 📚 Theory guide + 33 interview Q&As
 ├── requirements.txt            # All dependencies
 ├── .env.example                # API key template
-├── .gitignore
 │
 ├── core/                       # RAG pipeline modules
-│   ├── document_loader.py      # Load PDF, DOCX, TXT files
-│   ├── text_chunker.py         # Split into overlapping chunks
-│   ├── vector_store.py         # ChromaDB create/load/add/stats
-│   ├── retriever.py            # Cosine similarity search
-│   └── generator.py            # Gemini LLM answer generation
+│   ├── document_loader.py      # Load PDF (PyPDF), DOCX (python-docx), TXT
+│   ├── text_chunker.py         # RecursiveCharacterTextSplitter
+│   ├── vector_store.py         # ChromaDB create/load/add/get_all
+│   ├── retriever.py            # Hybrid BM25 + Semantic search with L2→cosine fix
+│   ├── graph_store.py          # NetworkX GraphRAG: build + traverse
+│   └── generator.py            # Gemini LLM prompt + confidence scoring
 │
 ├── config/
-│   └── settings.py             # All configurable parameters
+│   └── settings.py             # All configurable parameters (one place)
 │
 ├── utils/
-│   └── helpers.py              # File utilities and helpers
+│   └── helpers.py              # File utilities
 │
-├── .streamlit/
-│   └── config.toml             # Streamlit theme configuration
-│
-└── knowledge.md                # Full theoretical guide (read this first)
+├── test_e2e.py                 # ✅ End-to-end pipeline test (no UI needed)
+└── test_files/                 # Sample PDF, DOCX, TXT for testing
 ```
 
 ---
@@ -78,8 +128,8 @@ documind/
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/parashifi22/documind.git
-cd documind
+git clone https://github.com/paras2003gupta/Documind.git
+cd Documind
 ```
 
 ### 2. Create Virtual Environment
@@ -105,34 +155,15 @@ pip install -r requirements.txt
 ### 4. Get Your Free Gemini API Key
 
 1. Go to [https://aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
-2. Sign in with your Google account
-3. Click **"Create API Key"**
-4. Copy the key
+2. Sign in with your Google account → Click **"Create API Key"** → Copy the key
 
 ### 5. Create Your `.env` File
 
-```bash
-# Copy the template
-copy .env.example .env   # Windows
-cp .env.example .env     # Mac/Linux
-
-# Open .env and replace the placeholder with your actual key
-```
-
-Your `.env` file should look like:
 ```
 GOOGLE_API_KEY=AIzaSy...your_actual_key_here
 ```
 
-### 6. Test the Pipeline (Optional but Recommended)
-
-```bash
-python test_pipeline.py
-```
-
-If this prints an answer, everything is working. ✅
-
-### 7. Run the App
+### 6. Run the App
 
 ```bash
 streamlit run app.py
@@ -146,8 +177,9 @@ Open [http://localhost:8501](http://localhost:8501) in your browser.
 
 1. **Upload** your documents using the sidebar (PDF, DOCX, or TXT)
 2. Click **"Process & Index Documents"** — wait for the progress bar
-3. **Ask questions** in the chat box
-4. View **source citations** below each answer
+3. Toggle **GraphRAG** on/off in the sidebar (default: on)
+4. **Ask questions** in the chat box
+5. View **source citations** below each answer
 
 ---
 
@@ -156,12 +188,14 @@ Open [http://localhost:8501](http://localhost:8501) in your browser.
 | Component | Library | Purpose |
 |-----------|---------|---------|
 | **Orchestration** | LangChain 0.3 | Pipeline glue — connects all components |
-| **Embedding Model** | all-MiniLM-L6-v2 | Text → 384-dim vectors (runs locally, FREE) |
-| **Vector Database** | ChromaDB 0.5 | Persistent vector storage + similarity search |
-| **LLM** | Gemini 1.5 Flash | Answer generation (FREE tier available) |
+| **Embedding Model** | BAAI/bge-small-en-v1.5 | Text → 384-dim vectors (local, MTEB score 62.7) |
+| **Vector Database** | ChromaDB 0.5 | Persistent vector storage + L2 similarity search |
+| **Knowledge Graph** | NetworkX | GraphRAG — entity + sequential chunk linking |
+| **Keyword Search** | rank-bm25 | BM25Okapi for exact keyword matching |
+| **LLM** | Gemini Flash Lite | Answer generation (FREE tier: 1M tokens/day) |
 | **UI** | Streamlit 1.38 | Web application interface |
-| **PDF Loading** | pypdf 4 | Extract text from PDF files |
-| **DOCX Loading** | python-docx 1 | Extract text from Word documents |
+| **PDF Loading** | pypdf 4 | Extract text from PDF files (page-by-page) |
+| **DOCX Loading** | python-docx | Tables + paragraphs with structure preserved |
 
 ---
 
@@ -174,60 +208,35 @@ All settings are in [`config/settings.py`](config/settings.py):
 | `CHUNK_SIZE` | 500 | Characters per document chunk |
 | `CHUNK_OVERLAP` | 50 | Character overlap between chunks |
 | `TOP_K_RESULTS` | 5 | Number of chunks retrieved per query |
+| `SEMANTIC_WEIGHT` | 0.60 | Weight for semantic search in hybrid fusion |
+| `BM25_WEIGHT` | 0.40 | Weight for BM25 keyword search in hybrid fusion |
 | `LLM_TEMPERATURE` | 0.1 | LLM randomness (0=deterministic, 1=creative) |
-| `LLM_MODEL` | gemini-1.5-flash | Gemini model to use |
-| `EMBEDDING_MODEL` | all-MiniLM-L6-v2 | Sentence transformer model |
+| `LLM_MODEL` | gemini-flash-lite-latest | Gemini model to use |
+| `EMBEDDING_MODEL` | BAAI/bge-small-en-v1.5 | Local sentence transformer model |
 
 ---
 
 ## 🌐 Deployment
 
-### Streamlit Community Cloud (Free)
+### Streamlit Community Cloud (Free — Live at [paras1009doc.streamlit.app](https://paras1009doc.streamlit.app))
 
-1. Push your code to GitHub
-2. Go to [share.streamlit.io](https://share.streamlit.io)
-3. Connect your GitHub repo, set main file: `app.py`
-4. Add `GOOGLE_API_KEY` in **Secrets** (sidebar → Manage app → Secrets)
-5. Deploy → get a public URL!
-
-### Hugging Face Spaces (Free)
-
-1. Create a new Space at [huggingface.co/spaces](https://huggingface.co/spaces)
-2. Select SDK: `Streamlit`
-3. Push code and add `GOOGLE_API_KEY` in Space Settings → Secrets
+1. Push your code to GitHub (`git push origin main`)
+2. Streamlit Cloud auto-detects the push via webhook — **no GitHub Actions needed**
+3. It pulls the latest code and restarts the app in ~30–60 seconds
+4. Add `GOOGLE_API_KEY` in **Streamlit Cloud → Manage app → Secrets**
 
 ---
 
-## 🧠 How It Works (Simplified)
+## 🧠 How It Works (Deep Dive)
 
-```
-1. You upload a 50-page PDF
-2. System reads all 50 pages
-3. Pages are split into ~300 focused chunks (500 chars each)
-4. Each chunk is converted into a 384-number vector by a local AI model
-5. All vectors are stored in ChromaDB on your disk
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for complete technical documentation covering:
+- Every module explained with code examples
+- All scoring formulas (L2→cosine derivation, hybrid fusion, confidence)
+- GraphRAG traversal algorithm step-by-step
+- Deployment architecture diagrams
+- Design decision trade-off table
 
-6. You ask: "What is the refund policy?"
-7. Your question is also converted to a 384-number vector
-8. ChromaDB finds the 5 most similar chunk vectors (highest cosine similarity)
-9. Those 5 chunks + your question + instructions are sent to Gemini
-10. Gemini reads only those chunks and writes a grounded answer
-11. You see the answer + which pages it came from
-```
-
----
-
-## 🎓 Concepts Covered
-
-Read [`knowledge.md`](knowledge.md) for full explanations of:
-
-- **LLMs** — What they are and how they work
-- **Hallucination** — Why it happens and how RAG reduces it
-- **Embeddings** — Converting text to meaningful vectors
-- **Vector Databases** — Storing and searching embeddings
-- **Chunking** — Why and how we split documents
-- **Cosine Similarity** — How semantic search works
-- **Prompt Engineering** — Building effective prompts
+See [`knowledge.md`](knowledge.md) for concept explanations and **33 interview Q&As**.
 
 ---
 
@@ -235,12 +244,12 @@ Read [`knowledge.md`](knowledge.md) for full explanations of:
 
 | Error | Fix |
 |-------|-----|
-| `GOOGLE_API_KEY not found` | Create `.env` file from `.env.example` |
+| `GOOGLE_API_KEY not found` | Create `.env` file with your key |
 | `ModuleNotFoundError` | Run `pip install -r requirements.txt` with venv activated |
 | `ChromaDB collection already exists` | Click "♻️ Reset All" button in the app |
 | `PDF text is empty` | Your PDF may be image-based — use a searchable PDF |
 | `Rate limit exceeded` | Wait 1 minute — free tier allows 15 req/min |
-| Embedding model slow (first time) | It downloads ~90 MB once; subsequent runs are instant |
+| Embedding model slow (first time) | Downloads ~90 MB once; subsequent runs are instant |
 
 ---
 
@@ -253,11 +262,14 @@ MIT License — free to use for personal and commercial projects.
 ## 🙏 Built With
 
 - [LangChain](https://langchain.com) — RAG pipeline framework
-- [ChromaDB](https://trychroma.com) — Vector database
-- [Sentence Transformers](https://www.sbert.net) — Local embedding model
-- [Google Gemini](https://aistudio.google.com) — LLM for generation
+- [ChromaDB](https://trychroma.com) — Vector database with persistent storage
+- [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) — Local retrieval-tuned embedding model
+- [NetworkX](https://networkx.org) — Knowledge Graph for GraphRAG
+- [rank-bm25](https://github.com/dorianbrown/rank_bm25) — BM25 keyword search
+- [Google Gemini](https://aistudio.google.com) — LLM for answer generation
 - [Streamlit](https://streamlit.io) — Web UI framework
 
 ---
 
-*Built as a portfolio project demonstrating RAG, LLMs, vector search, and applied AI engineering.*
+*Built as a portfolio project demonstrating RAG, GraphRAG, hybrid search, Knowledge Graphs, LLMs, and applied AI engineering.*
+*Architecture inspired by Microsoft Research's GraphRAG paper (2024).*
