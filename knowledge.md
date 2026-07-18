@@ -17,7 +17,8 @@
 9. [What is Prompt Engineering?](#9-what-is-prompt-engineering)
 10. [How All Pieces Connect (Full Flow)](#10-how-all-pieces-connect)
 11. [The Tools We Use & Why](#11-the-tools-we-use--why)
-12. [Glossary – Quick Reference](#12-glossary)
+12. [Advanced Architecture & Custom Features (Chroma Correction & GraphRAG)](#12-advanced-architecture)
+13. [Glossary – Quick Reference](#13-glossary)
 
 ---
 
@@ -864,7 +865,76 @@ Libraries that extract raw text from document files.
 
 ---
 
-## 12. Glossary
+## 12. Advanced Architecture & Custom Features
+
+To make DocuMind unique and perform at a production-grade level, we extended the standard RAG pipeline with several advanced custom systems. Below is an explanation of these features, the theory behind them, and how they are implemented in our project files.
+
+### 🔌 A. Robust Native Document Ingestion (With Tables Support)
+Standard chunking pipelines read document text as a single stream of raw strings. This creates two problems:
+1. **Plain Text Crash on Windows**: Windows systems default to localized console encodings (e.g., `cp1252`), causing immediate runtime crashes when loaded documents contain raw UTF-8 or Latin-1 characters.
+2. **Tabular Formatting Loss**: Word docs (`.docx`) containing structured tables are flattened into unreadable paragraphs, detaching headers from their row cells and corrupting semantic context.
+
+#### 🛠️ Our Implementation: [document_loader.py](file:///F:/RAG%20model/core/document_loader.py)
+* **Fallback Decoding Loops**: We added a robust multi-encoding try-except block. If `utf-8` decoding fails, the loader falls back to `latin-1` or `cp1252` encoding sequentially instead of throwing a terminal crash.
+* **Native docx Table Ingestion**: We replaced generic tools with native `python-docx` parsing. The loader iterates through all paragraph texts AND extracts structural tables row-by-row.
+* **Semantic Cell Serialization**: We serialize tables by joining cell fields with the pipe character (`|`), transforming tabular data into format-grounded context blocks:
+  ```
+  | Header 1 | Header 2 |
+  | Row1Val1 | Row1Val2 |
+  ```
+  This preserves the grid structure, allowing the local embedding model and the LLM (Gemini) to retain semantic linkages between column headers and cell records.
+
+---
+
+### 🧮 B. ChromaDB Distance Metric to Cosine Similarity Correction
+ChromaDB’s default distance metric is L2 Squared Distance ($L2^2$ or Euclidean Distance). When retriever scripts pull chunks, they output these raw L2 scores. However, a raw distance score like `0.345` is confusing to display in a user interface, and standard L2 distance varies based on embedding dimensions. 
+
+#### 📐 The Mathematical Conversion
+If our embedding model outputs normalized vectors (which we configured via HuggingFace's `normalize_embeddings=True`), the relationship between L2 distance and Cosine Similarity is defined by the algebraic formula:
+
+$$\text{Cosine Similarity} = 1 - \frac{L2^2}{2}$$
+
+#### 🛠️ Our Implementation: [retriever.py](file:///F:/RAG%20model/core/retriever.py)
+In [retriever.py](file:///F:/RAG%20model/core/retriever.py), we intercept the query result distances returned by ChromaDB. For each retrieved chunk, we apply:
+```python
+cosine_similarity = 1.0 - (l2_distance**2 / 2.0)
+relevance_score = max(0.0, min(1.0, cosine_similarity))
+```
+This maps raw geometric coordinates into a clean percentage relevance score (e.g., `92.4%`) displayed under "Sources" in our Streamlit UI.
+
+---
+
+### 🕸️ C. GraphRAG – Structural Knowledge Graph Concept Traversal
+#### ❓ The Limitation of Vector RAG
+Standard semantic vector databases search for chunks that are individually similar to the query. If a user asks a complex multi-hop question (e.g., *"How is Component A connected to Component C?"*), the vector database might only retrieve chunks about A and C separately, missing intermediate chunks that describe their interaction (Component B).
+
+#### 🕸️ GraphRAG Solution with NetworkX
+We built an in-memory **Knowledge Graph** using the `networkx` library to overlay structural relationships across all document chunks.
+
+#### 🏗️ Graph Construction Rules
+1. **Document Sequence Edges**: We connect consecutive chunks (e.g., `Chunk_1` $\rightarrow$ `Chunk_2` $\rightarrow$ `Chunk_3`) with a `type="sequential"` edge to preserve narrative flow and reading order.
+2. **Concept Nodes & Semantic Edges**: We scan each chunk text using regular expressions to extract technical concepts, entities, and capitalized keywords (proper nouns). For each extracted concept, we create a `type="concept"` node.
+3. **Concept Linking**: If `Chunk_A` and `Chunk_E` both mention the entity `ChromaDB`, we connect both chunk nodes to the `ChromaDB` concept node. This links two distant parts of the documents through a shared topic.
+
+```mermaid
+graph TD
+    c1[Chunk 1] -->|sequential| c2[Chunk 2]
+    c1 -->|contains| ent1(GraphRAG)
+    c3[Chunk 5] -->|contains| ent1(GraphRAG)
+    c2 -->|contains| ent2(NetworkX)
+```
+
+#### 🛠️ Our Implementation: [graph_store.py](file:///F:/RAG%20model/core/graph_store.py) & [app.py](file:///F:/RAG%20model/app.py)
+* **Hybrid Context Expansion**: When a query runs:
+  1. Standard vector search retrieves the top-K **seed chunks** (most similar to the query).
+  2. The system traverses the NetworkX graph starting from these seed nodes up to `max_hops=1` neighbor.
+  3. It collects adjacent chunks that share the same concepts or sequential order.
+  4. It assigns these GraphRAG neighbors a relational score (e.g., `0.8 * average seed score`).
+  5. The combined seed + neighbor chunks are supplied to Gemini, providing a much richer, connected context for answering multi-step reasoning questions.
+
+---
+
+## 13. Glossary
 
 Quick reference for terms used throughout this project:
 
@@ -928,3 +998,267 @@ Before you write a single line of code, make sure you truly understand these 5 t
 
 *Once you feel comfortable with these concepts, you are ready to start coding.*
 *The code is simply the implementation of everything explained above.*
+
+---
+
+## 14. Interview Questions & Model Answers
+
+> These are real questions an interviewer can ask about this project. Study the answers and be ready to go deeper on any of them.
+
+---
+
+### CATEGORY A — RAG Fundamentals
+
+---
+
+**Q1. What is RAG and why is it better than using a plain LLM?**
+
+RAG (Retrieval-Augmented Generation) is a technique where you retrieve relevant documents from an external knowledge base and inject them into the LLM's prompt before generating an answer. A plain LLM only knows what it was trained on — it cannot access your private documents, its knowledge has a cutoff date, and it can hallucinate. RAG fixes all three: it grounds the LLM's answer in actual retrieved text, it works on any private or real-time documents, and it reduces hallucination because the LLM is instructed to answer only from the provided context.
+
+---
+
+**Q2. Walk me through what happens from the moment a user uploads a PDF to the moment they get an answer.**
+
+Two phases:
+- **Indexing:** The PDF is loaded page by page using PyPDFLoader. Pages are split into ~500-character overlapping chunks using RecursiveCharacterTextSplitter. Each chunk is converted to a 384-dimensional vector using BAAI/bge-small-en-v1.5. Vectors are stored in ChromaDB on disk. A NetworkX Knowledge Graph is built linking chunks by sequence and shared entities.
+- **Querying:** When the user asks a question, the question is also embedded into a vector. ChromaDB finds the top candidate chunks by L2 distance. BM25 keyword scores are computed over the same candidates. Both scores are fused (60/40 weighted). If GraphRAG is on, the graph is traversed from those seed chunks to pull in related chunks. All chunks are formatted into a prompt with source labels and sent to Gemini. Gemini returns a grounded answer with source citations.
+
+---
+
+**Q3. What is chunking and why do you chunk at 500 characters with 50-character overlap?**
+
+Chunking splits a large document into small, focused pieces that can each be independently embedded and searched. If we embedded the entire document as one vector, all the specific details would average out into a vague blob of meaning and retrieval quality would drop to near zero. 500 characters is roughly 2-4 focused sentences — small enough for precise retrieval but large enough for the LLM to have meaningful context. The 50-character overlap repeats some text at chunk boundaries so that a sentence that falls at a boundary isn't split across two chunks losing its context.
+
+---
+
+**Q4. What is an embedding and what model do you use?**
+
+An embedding is a numerical representation of text as a fixed-size vector of floating point numbers (384 numbers in our case). Semantically similar texts produce numerically similar vectors — the numbers don't have individual meaning, but the pattern across all 384 dimensions encodes meaning. We use `BAAI/bge-small-en-v1.5`, chosen over the more common `all-MiniLM-L6-v2` because it scores higher on the MTEB retrieval benchmark (62.7 vs 56.3) while maintaining the same vector dimensions and running fully locally.
+
+---
+
+**Q5. Why do you use the same embedding model for both documents and queries?**
+
+Semantic search works by comparing the query vector to document chunk vectors. For this comparison to be meaningful, both must be embedded in the same vector space using the same model. If you used different models, the resulting vectors would be in different spaces and comparisons would be meaningless — like comparing temperatures in Celsius and Fahrenheit without converting.
+
+---
+
+### CATEGORY B — Hybrid Search & Retrieval
+
+---
+
+**Q6. What is Hybrid Search? Why not just use vector search alone?**
+
+Hybrid search combines semantic vector search with BM25 keyword search. Vector search is excellent for finding paraphrased matches — a query about "vacation days" correctly matches a chunk about "annual leave policy". But it can fail on exact terms like proper names, IDs, or unique codes. BM25 is the opposite — it matches exact keywords precisely but fails on synonyms. By combining both (60% semantic + 40% BM25), we get the strengths of both and cover each other's blind spots. This is what production RAG systems at Notion, Elasticsearch, and Cohere actually use.
+
+---
+
+**Q7. Explain BM25. What does it stand for and how does it work?**
+
+BM25 stands for "Best Match 25" — it's the 25th iteration of the Okapi BM scoring family from the 1990s. It scores a document against a query by considering three factors: (1) Term Frequency — how often query keywords appear in the document. (2) Inverse Document Frequency — how rare those keywords are across all documents (rare words are more informative). (3) Length normalization — penalizes very long documents where keywords appear frequently just because the document is long. The final score rewards documents where rare, query-specific keywords appear frequently in a focused chunk.
+
+---
+
+**Q8. Explain the L2 to Cosine similarity conversion formula you use. Why is `1 - distance` wrong?**
+
+ChromaDB stores unit-normalized vectors and returns L2 (Euclidean) distances. For unit vectors, there's a precise algebraic relationship: `L2_distance² = 2 - 2 × cosine_similarity`. Rearranging gives: `cosine_similarity = 1 - (L2_distance² / 2)`. Simply using `1 - L2_distance` is wrong because L2 distance is not linearly related to cosine similarity. Example: a good match with L2_distance = 0.84 would incorrectly show as 16% using the wrong formula, but correctly shows as 64.7% using the right formula. The wrong formula severely undershoots relevance scores and makes the UI misleading.
+
+---
+
+**Q9. How do you choose the weights 60/40 for semantic vs BM25 in your hybrid score?**
+
+The 60/40 split is a tunable hyperparameter in `settings.py`. We give more weight to semantic search (60%) because most user questions are natural language questions where semantic understanding matters more than exact keyword matching. For a document set heavy in IDs, codes, or technical abbreviations, you'd want to increase BM25 weight. The key insight is that these weights should be tuned empirically based on the type of documents and queries in your system.
+
+---
+
+**Q10. What is ChromaDB and how does it persist data?**
+
+ChromaDB is an open-source vector database that runs locally on your machine — no external server needed. It stores vectors, the original text, and metadata (source filename, page number) together. It persists all data to a folder called `./chroma_db/` on disk. On application startup, `load_vector_store()` reads from this folder, restoring all indexed documents without requiring any re-processing. ChromaDB uses HNSW (Hierarchical Navigable Small World) indexing internally for efficient approximate nearest-neighbor search.
+
+---
+
+### CATEGORY C — GraphRAG & Knowledge Graph
+
+---
+
+**Q11. What is GraphRAG and why did you add it to a standard RAG system?**
+
+GraphRAG augments standard vector retrieval with a Knowledge Graph. Standard RAG treats every chunk as an isolated island — it can't reason about how chunks relate to each other. If a user asks a multi-hop question (e.g., "How does ChromaDB interact with BM25?"), vector search might retrieve one chunk about ChromaDB and one about BM25, but miss the chunk that actually describes their interaction. GraphRAG adds a graph layer that captures relationships — chunks connected by shared concepts or sequential order. After vector retrieval returns seed chunks, we traverse the graph to find related neighbor chunks, providing the LLM with richer, connected context.
+
+---
+
+**Q12. Explain the structure of your Knowledge Graph — what are the nodes and edges?**
+
+We have two types of nodes: **Chunk nodes** store the text, source, page, and index of each document chunk. **Entity nodes** represent key concepts or proper nouns extracted from chunk text (e.g., "ChromaDB", "BM25", "NetworkX"). We have two types of edges: **Conceptual edges** connect a chunk to every entity that appears in its text — so chunks sharing the same entity are indirectly linked through that entity. **Sequential edges** connect consecutive chunks from the same source document, preserving the original reading order and narrative flow.
+
+---
+
+**Q13. How do you extract entities from text? What are the limitations?**
+
+We use a simple regex pattern: `re.findall(r'\b[A-Z][a-zA-Z0-9_\-\.\']+\b', text)`. This finds any word beginning with a capital letter, which captures proper nouns, acronyms, and technical terms like `ChromaDB`, `NetworkX`, `Gemini`. We then filter against a stop-entity list of common words that happen to be capitalized at sentence starts. The limitations are: (1) it misses lowercase technical terms, (2) it can pick up non-meaningful capitalized words, (3) it doesn't do true named entity recognition (NER) — a dedicated NER model like spaCy would be more accurate but adds complexity and compute cost that's not justified at this scale.
+
+---
+
+**Q14. How does the graph traversal work step by step?**
+
+Starting from each seed chunk (identified by matching its content to a node ID in the graph):
+1. Find all neighbors of the seed chunk node.
+2. If a neighbor is an **entity node**, go one more hop to find all OTHER chunk nodes that also connect to that entity. Those chunks share a concept with the seed.
+3. If a neighbor is a **chunk node** (connected by a sequential edge), add it directly — it's the adjacent chunk in the original document.
+4. Union all discovered chunks into the result set.
+5. Assign graph-discovered chunks a score of `0.80 × average(seed scores)`, slightly discounting them since they are context enrichment, not direct query matches.
+
+---
+
+**Q15. Why use NetworkX instead of a real graph database like Neo4j?**
+
+For the scale of this project (hundreds to low thousands of chunks), NetworkX is the right choice: zero setup, no server, fast to build, fast to query, and the graph fits easily in RAM. Neo4j requires a running server, driver setup, and Cypher query language — that's significant infrastructure overhead for a portfolio project. The trade-off is that NetworkX doesn't persist to disk (we rebuild on startup) and wouldn't scale beyond ~100,000 nodes efficiently. If this were a production system with millions of documents, switching to Neo4j or Amazon Neptune would make sense.
+
+---
+
+**Q16. The graph is in memory and not persisted. Doesn't rebuilding it on every startup waste time?**
+
+Not meaningfully. Building the graph means iterating chunks, extracting entities, and adding nodes/edges — all simple in-memory operations. For typical document sizes (a few hundred chunks), this takes under a second. We get all chunks from ChromaDB using `get_all_documents()` which is a simple disk read, and then build the graph. The total startup overhead is negligible. The benefit of not persisting is simplicity — we avoid graph serialization/deserialization complexity and always have a consistent graph that matches whatever is in ChromaDB.
+
+---
+
+### CATEGORY D — System Design & Architecture
+
+---
+
+**Q17. How does your system handle a Streamlit app restart — does the user have to re-upload documents?**
+
+No. On startup, `_init_session()` calls `load_vector_store()` which reads the ChromaDB database from disk. It then calls `get_all_documents()` to retrieve all stored chunks and reconstructs the document list from their metadata. The Knowledge Graph is rebuilt from those chunks. So after a restart, all previously indexed documents are immediately available. Only chat history is lost (intentional — it's session-based). The user only needs to re-upload if they explicitly clicked "Reset All" which deletes the `chroma_db/` folder.
+
+---
+
+**Q18. How is your API key handled securely across local and cloud environments?**
+
+Locally, the API key is stored in a `.env` file which is listed in `.gitignore` and never committed to GitHub. The `python-dotenv` library loads it into the environment. In production on Streamlit Cloud, the key is stored in Streamlit Secrets (an encrypted key-value store configured through the Streamlit dashboard). The code in `settings.py` has a priority chain: it first tries `os.getenv("GOOGLE_API_KEY")` (works locally and on any server with env vars set), then falls back to `st.secrets["GOOGLE_API_KEY"]` (Streamlit Cloud). This pattern works for both environments with the same code.
+
+---
+
+**Q19. What happens if you upload multiple documents — how are they stored together?**
+
+Each document is processed independently: loaded, chunked, and embedded. Chunks from all documents are stored in the same ChromaDB collection (`documind_collection`). Each chunk's metadata contains its `source` filename and `page` number, so they remain distinguishable. The Knowledge Graph is rebuilt from ALL chunks across all documents — so cross-document entity links are possible (if document A and document B both mention "ChromaDB", those chunks are connected in the graph). The Streamlit sidebar tracks which files have been indexed by reading source names from ChromaDB metadata.
+
+---
+
+**Q20. How does multi-turn conversation work? How does the LLM remember the previous question?**
+
+We store all conversation turns in `st.session_state.chat_history` as a list of `{role, content}` dicts. When generating each new answer, we pass the last 3 turns (6 messages) to `_format_history()` in `generator.py`. This formats them as "User: ..." and "DocuMind: ..." text blocks inserted into the prompt. Gemini reads this history and can resolve references like "it", "that", or "the previous policy" by looking at what was discussed. We cap at 3 turns to prevent the prompt from growing so large it exceeds the token limit.
+
+---
+
+**Q21. What is your confidence score and how is it computed?**
+
+The confidence score is a purely mathematical measure of retrieval quality — it does NOT involve the LLM and does NOT measure whether the LLM's answer is correct. Formula: `confidence = 0.40 × top_chunk_score + 0.60 × mean(remaining_scores)`. The top retrieved chunk's hybrid score gets 40% weight (strongest signal for the answer). The average of remaining chunks gets 60% weight as a group (breadth of contextual coverage). A high confidence score means the vector + keyword retrieval found very relevant chunks. It's useful for debugging and logging but is not displayed in the UI.
+
+---
+
+### CATEGORY E — Code Quality & Design
+
+---
+
+**Q22. Why did you replace Docx2txtLoader with native python-docx?**
+
+Docx2txtLoader had two problems: (1) It occasionally threw import errors in certain environments where `docx2txt` wasn't compatible. (2) More importantly, it completely destroys table structure — all cell text is concatenated into an undifferentiated string, making it impossible to understand which value belongs to which column. With native `python-docx`, we explicitly iterate paragraphs and tables. For each table row, we join cell texts with ` | ` to produce pipe-separated strings that preserve the row-column structure for semantic embedding.
+
+---
+
+**Q23. Why is your `settings.py` a flat config file and not a YAML or database config?**
+
+For a project of this scale, a simple Python file is the simplest possible configuration mechanism — no parsing library needed, IDE autocomplete works, types are explicit, and it can contain conditional logic (like the API key priority chain). YAML would be appropriate if configs needed to be edited by non-developers or if the same config applied to multiple environments with different values. At production scale with many environments (dev/staging/prod), a proper secrets manager (AWS Secrets Manager, HashiCorp Vault) would replace the `.env` approach.
+
+---
+
+**Q24. How does `@st.cache_resource` help performance?**
+
+`@st.cache_resource` caches the result of a function in Streamlit's session across all users and reruns. We use it for `_load_embedding_model()`. Without caching, every time a user interacts with the app (Streamlit reruns the entire script), the 90MB embedding model would be reloaded and re-initialized — taking 10-30 seconds. With `@st.cache_resource`, the model is loaded once and kept in memory for all subsequent interactions, making the app feel instantaneous. This is critical for user experience in any ML-powered Streamlit app.
+
+---
+
+**Q25. What does your `.gitignore` exclude and why?**
+
+Key exclusions:
+- `.env` — Contains the secret API key. Never commit credentials.
+- `venv/` — Virtual environment with hundreds of MB of packages. Everyone installs their own from `requirements.txt`.
+- `chroma_db/` — Local vector database. Would be hundreds of MB, changes constantly, and should be rebuilt from uploaded documents.
+- `uploads/` — User-uploaded files which may be sensitive and change per session.
+- `__pycache__/` — Python bytecode cache, machine-specific, regenerated automatically.
+- `resume.tex`, `resume.txt` — Personal documents not meant for the public repo.
+
+---
+
+### CATEGORY F — Deep Technical Questions
+
+---
+
+**Q26. What is cosine similarity and why is it used for vector comparison?**
+
+Cosine similarity measures the angle between two vectors, regardless of their magnitude. If two vectors point in the same direction (angle = 0°), cosine similarity = 1 (identical meaning). If they're perpendicular (angle = 90°), cosine similarity = 0 (unrelated). If opposite (angle = 180°), cosine similarity = -1. For text embeddings, the magnitude of a vector isn't meaningful (longer texts produce larger vectors), but the direction encodes meaning. Cosine similarity focuses purely on direction, making it ideal for semantic text comparison. Our BAAI model uses `normalize_embeddings=True` which makes all vectors unit-length (magnitude = 1), converting cosine similarity into a simple dot product.
+
+---
+
+**Q27. What is HNSW and how does ChromaDB do fast similarity search?**
+
+HNSW (Hierarchical Navigable Small World) is a graph-based approximate nearest-neighbor algorithm. Instead of comparing a query vector to every stored vector (which would be O(n) and too slow at scale), HNSW builds a layered graph where each vector is connected to its closest neighbors. At query time, it starts at a random node in the highest layer and navigates the graph greedily — always moving to the neighbor closest to the query vector. It's approximate (might miss the true nearest neighbor) but extremely fast, with search time O(log n). ChromaDB uses HNSW internally, making it fast even with millions of vectors.
+
+---
+
+**Q28. How would you improve this system if you had more time?**
+
+Several directions:
+1. **Better entity extraction**: Replace regex with a proper NER model (spaCy) for more accurate entity identification.
+2. **Graph persistence**: Serialize the NetworkX graph to disk (pickle or GraphML) to avoid rebuilding on startup.
+3. **Re-ranking**: After hybrid retrieval, add a cross-encoder re-ranker model that scores query-chunk relevance more precisely (though at higher compute cost).
+4. **Streaming responses**: Use Gemini's streaming API to show the answer being generated word by word, improving perceived responsiveness.
+5. **Multi-vector indexing**: Store multiple embeddings per chunk (e.g., parent chunk + child chunks) for better precision-recall trade-off.
+6. **Evaluation framework**: Add automated RAG evaluation using RAGAS library to measure faithfulness, answer relevancy, and context precision.
+
+---
+
+**Q29. What is temperature in an LLM and why did you set it to 0.1?**
+
+Temperature is a parameter that controls the randomness of the LLM's output. Internally, LLMs generate a probability distribution over all possible next tokens. Temperature scales these probabilities: low temperature (near 0) makes the highest-probability token dominate (deterministic), high temperature (near 1 or above) flattens the distribution (more random). For a document Q&A system, we want the LLM to stay close to the retrieved context and not invent creative variations. Temperature 0.1 gives near-deterministic, grounded answers with just enough flexibility for natural phrasing.
+
+---
+
+**Q30. What are the limitations of your GraphRAG implementation?**
+
+Several honest limitations:
+1. **Simple entity extraction**: We use regex to find capitalized words. This can miss lowercase technical terms and pick up meaningless capitalized words at sentence starts. A proper NER model would be more accurate.
+2. **In-memory only**: The graph isn't persisted to disk. If the app crashes during a very large indexing run, the graph is lost (though it can be rebuilt from ChromaDB).
+3. **Flat hop traversal**: We do exactly 1 hop. For complex multi-step reasoning, you'd want dynamic hop depth based on query complexity.
+4. **No graph-based ranking**: We assign a flat 0.8× discount to all graph neighbors. A more sophisticated system would rank neighbors by their graph distance or entity overlap count.
+5. **Scale**: NetworkX works well up to ~100,000 nodes. For millions of document chunks, a dedicated graph database would be required.
+
+---
+
+### CATEGORY G — Behavioral / Situational
+
+---
+
+**Q31. Why did you build this project? What problem does it solve?**
+
+*Model answer to adapt:* I built DocuMind to solve a real problem I faced as a student — I had large PDFs (textbooks, research papers, course notes) and no efficient way to search within them beyond Ctrl+F, which only finds exact keywords. I wanted to be able to ask natural language questions like "What is the proof of the CAP theorem?" and get the exact section from a 400-page textbook. Beyond solving a personal problem, it taught me the entire production ML pipeline — from document ingestion through vector embeddings, retrieval, prompt engineering, and LLM generation.
+
+---
+
+**Q32. What was the hardest bug you fixed in this project?**
+
+*Model answer:* The hardest bug was the ChromaDB L2-to-cosine conversion error. The app was showing all sources as "16% relevant" even for very close matches. I initially used `1 - L2_distance` which seemed intuitive. After debugging, I realized ChromaDB returns L2 distance, not cosine distance. I derived the correct formula from the algebraic relationship between L2 distance and cosine similarity for unit-normalized vectors: `cosine_similarity = 1 - (L2²/2)`. After fixing it, a previously 16% match correctly showed as 64.7%. This taught me to never assume a library's distance metric without reading its documentation carefully.
+
+---
+
+**Q33. How does this project demonstrate production-readiness?**
+
+1. **Robust error handling**: Encoding fallbacks for text files, try/except around all document loading and API calls.
+2. **Separation of concerns**: Config, loaders, retrieval, generation, and UI are all separate modules with single responsibilities.
+3. **No hardcoded secrets**: API keys via `.env` locally, Streamlit Secrets in production.
+4. **Persistent storage**: ChromaDB on disk survives restarts.
+5. **Automated testing**: `test_e2e.py` validates the entire pipeline without needing the Streamlit UI.
+6. **CI/CD**: Auto-deployment from GitHub to Streamlit Cloud on every push.
+7. **Configurable parameters**: All tunable values in `settings.py` — no magic numbers scattered in code.
+
+---

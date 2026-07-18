@@ -43,23 +43,43 @@ def load_document(file_path: str) -> List[Document]:
 
     if extension == ".pdf":
         loader = PyPDFLoader(str(file_path))
+        documents = loader.load()
     elif extension == ".txt":
-        loader = TextLoader(str(file_path), encoding="utf-8")
+        # Robust text loading with fallback encoding to prevent crash on CP1252/Latin-1
+        try:
+            loader = TextLoader(str(file_path), encoding="utf-8")
+            documents = loader.load()
+        except UnicodeDecodeError:
+            loader = TextLoader(str(file_path), encoding="latin-1")
+            documents = loader.load()
     elif extension == ".docx":
-        loader = Docx2txtLoader(str(file_path))
+        # Native docx parsing using python-docx (table support + no docx2txt import error)
+        import docx
+        doc = docx.Document(str(file_path))
+        elements = []
+        for paragraph in doc.paragraphs:
+            if paragraph.text.strip():
+                elements.append(paragraph.text)
+        for table in doc.tables:
+            for row in table.rows:
+                row_text = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if row_text:
+                    elements.append(" | ".join(row_text))
+        text = "\n".join(elements)
+        documents = [Document(page_content=text, metadata={"source": path.name, "page": 1})]
     else:
         raise ValueError(
             f"Unsupported file type: '{extension}'. "
             f"Supported types: .pdf, .txt, .docx"
         )
 
-    documents = loader.load()
-
-    # Ensure every document has a clean source name in metadata
+    # Ensure every document has a clean source name and page number in metadata
     for doc in documents:
         doc.metadata["source"] = path.name  # just filename, not full path
+        if "page" not in doc.metadata:
+            doc.metadata["page"] = 1
 
-    print(f"[INFO] Loaded {len(documents)} page(s) from '{path.name}'")
+    print(f"[INFO] Loaded {len(documents)} page(s) / sections from '{path.name}'")
     return documents
 
 

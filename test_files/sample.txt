@@ -1,0 +1,7 @@
+DocuMind System Overview
+========================
+
+DocuMind is an intelligent document Q&A assistant designed for portfolio presentation.
+It utilizes a hybrid search strategy consisting of dense semantic vector search (via ChromaDB)
+and sparse keyword retrieval (via BM25 okapi).
+Additionally, it supports structural GraphRAG via NetworkX to map connections between text chunks.

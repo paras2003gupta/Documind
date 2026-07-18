@@ -151,6 +151,22 @@ def get_collection_stats(vector_store: Chroma) -> dict:
     }
 
 
+def get_all_documents(vector_store: Chroma) -> List[Document]:
+    """
+    Retrieve all documents (chunks) stored in the vector database.
+    """
+    try:
+        data = vector_store.get()
+        documents = []
+        if data and "documents" in data and "metadatas" in data:
+            for text, metadata in zip(data["documents"], data["metadatas"]):
+                documents.append(Document(page_content=text, metadata=metadata))
+        return documents
+    except Exception as e:
+        print(f"[ERROR] Retrieving documents from store failed: {e}")
+        return []
+
+
 # ──────────────────────────────────────────────
 # Internal Helpers
 # ──────────────────────────────────────────────
@@ -167,3 +183,4 @@ def _delete_existing_collection() -> None:
         print(f"[INFO] Cleared existing collection '{COLLECTION_NAME}'")
     except Exception:
         pass  # Collection did not exist — that is fine
+

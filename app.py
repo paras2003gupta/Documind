@@ -21,9 +21,11 @@ from core.vector_store import (
     load_vector_store,
     add_documents_to_store,
     get_collection_stats,
+    get_all_documents,
 )
 from core.retriever import retrieve_relevant_chunks
 from core.generator import generate_answer
+from core.graph_store import build_knowledge_graph, traverse_graph_and_assign_scores
 from utils.helpers import ensure_directories, is_valid_extension
 from config.settings import UPLOAD_DIR, ALLOWED_EXTENSIONS
 
@@ -317,12 +319,29 @@ def _sources_html(sources: list) -> str:
 # ══════════════════════════════════════════════════════════════════
 
 def _init_session():
-    """Initialise all session-state keys on first load."""
+    """Initialise all session-state keys on first load, restoring DB if present."""
+    if "vector_store" not in st.session_state:
+        vs = load_vector_store()
+        loaded_docs = []
+        chunks_count = 0
+        kg = None
+        
+        if vs:
+            try:
+                all_docs = get_all_documents(vs)
+                chunks_count = len(all_docs)
+                loaded_docs = list(set(d.metadata.get("source", "unknown") for d in all_docs))
+                kg = build_knowledge_graph(all_docs) if all_docs else None
+            except Exception as e:
+                print(f"[ERROR] Failed to restore session resources: {e}")
+                
+        st.session_state.vector_store = vs
+        st.session_state.documents_loaded = loaded_docs
+        st.session_state.total_chunks = chunks_count
+        st.session_state.knowledge_graph = kg
+
     defaults = {
         "chat_history":    [],    # List of {role, content, sources, confidence}
-        "vector_store":    None,  # ChromaDB Chroma instance
-        "documents_loaded": [],   # File names successfully processed
-        "total_chunks":    0,     # Total chunks indexed
         "processing_error": None, # Last processing error message
     }
     for key, val in defaults.items():
@@ -421,6 +440,11 @@ with st.sidebar:
                 add_documents_to_store(all_new_chunks, st.session_state.vector_store)
 
             if st.session_state.vector_store:
+                # ── Build/Update Knowledge Graph ──
+                status_text.markdown("🕸️ Building structural Knowledge Graph...")
+                all_docs = get_all_documents(st.session_state.vector_store)
+                st.session_state.knowledge_graph = build_knowledge_graph(all_docs)
+
                 stats = get_collection_stats(st.session_state.vector_store)
                 st.session_state.total_chunks = stats["total_chunks"]
 
@@ -457,6 +481,12 @@ with st.sidebar:
         help="Higher = more context given to AI, but may add noise.",
     )
 
+    enable_graph_rag = st.toggle(
+        "🕸️ Enable GraphRAG (Concept Traversal)",
+        value=True,
+        help="Uses NetworkX to traverse conceptual entity/sequential connections between chunks for richer context.",
+    )
+
     # ── Clear Actions ─────────────────────────────────────────
     st.markdown("---")
     col_a, col_b = st.columns(2)
@@ -472,6 +502,7 @@ with st.sidebar:
             st.session_state.vector_store     = None
             st.session_state.documents_loaded = []
             st.session_state.total_chunks     = 0
+            st.session_state.knowledge_graph  = None
             import shutil
             if os.path.exists("./chroma_db"):
                 shutil.rmtree("./chroma_db")
@@ -507,8 +538,9 @@ with st.sidebar:
     with st.expander("ℹ️ Pipeline Info", expanded=False):
         st.info(
             "**Retrieval:** Hybrid BM25 + Semantic\n\n"
-            "**Embedding:** BAAI/bge-small-en-v1.5\n\n"
-            "**LLM:** Gemini Flash Lite\n\n"
+            "**GraphRAG:** NetworkX (Concept Traversal)\n\n"
+            "**Embedding:** all-MiniLM-L6-v2\n\n"
+            "**LLM:** Gemini (Flash Lite)\n\n"
             "**Vector DB:** ChromaDB\n\n"
             "**Framework:** LangChain"
         )
@@ -578,6 +610,13 @@ else:
                             st.session_state.vector_store,
                             k=top_k,
                         )
+                        # If GraphRAG is enabled and the graph exists, traverse it
+                        if enable_graph_rag and st.session_state.knowledge_graph is not None:
+                            chunks = traverse_graph_and_assign_scores(
+                                seed_chunks_with_scores=chunks,
+                                G=st.session_state.knowledge_graph,
+                                max_hops=1,
+                            )
                         response = generate_answer(
                             query=user_prompt,
                             retrieved_chunks=chunks,
