@@ -1,6 +1,7 @@
-# 🧠 DocuMind – AI-Powered Document Q&A System
+<div align="center">
 
-> **A production-grade RAG + GraphRAG system that lets you upload any PDF, DOCX, or TXT document and ask questions about it in plain English. Answers are grounded in your documents with page-level source citations, powered by Hybrid Search (BM25 + Semantic) and a NetworkX Knowledge Graph.**
+# 🧠 DocuMind
+### AI-Powered Document Q&A System
 
 [![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)](https://python.org)
 [![LangChain](https://img.shields.io/badge/LangChain-0.3-green)](https://langchain.com)
@@ -9,6 +10,16 @@
 [![ChromaDB](https://img.shields.io/badge/ChromaDB-0.5-purple)](https://trychroma.com)
 [![NetworkX](https://img.shields.io/badge/NetworkX-GraphRAG-blue)](https://networkx.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
+
+> **A production-grade RAG + GraphRAG system that lets you upload any PDF, DOCX, or TXT document and ask questions about it in plain English. Answers are grounded in your documents with page-level source citations, powered by Hybrid Search (BM25 + Semantic) and a NetworkX Knowledge Graph.**
+
+</div>
+
+---
+
+## 📝 Summary
+
+DocuMind is an intelligent document analysis platform designed to extract precise answers from your knowledge base without hallucinations. By leveraging a dual-retrieval approach that combines traditional keyword matching (BM25) with modern semantic search, and enriching it with a NetworkX-based Knowledge Graph (GraphRAG), DocuMind ensures deep conceptual understanding of your documents. Whether you're an enterprise analyzing reports or a student studying textbooks, DocuMind provides transparent, citation-backed answers directly from your uploaded files, ensuring complete privacy and data security by running locally or in your designated environment.
 
 ---
 
